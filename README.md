@@ -40,6 +40,7 @@
 | オプション | 動作 |
 |---|---|
 | （なし） | TUI でプレイ |
+| `--auto` | autopilot が自動でプレイする様子を TUI で観賞（スコア1000まで登る）。ユーザーの flap/restart 入力は無視し、`q` / `Q` / Esc の終了のみ有効 |
 | `--cmd "<command>"` | コマンド出力（stdout）の各行を縦の「文字壁」にしてコースにする（例: `flappy --cmd "ls -la"`）。`--headless` とは併用しない |
 | `--headless [--seed S] [--frames N]` | TTY 不要の決定論 autopilot で N フレーム実行し、最終スコアを stdout に出力（既定 `S=1` / `N=600`） |
 | `-h`, `--help` | ヘルプを表示して終了 |
@@ -90,7 +91,7 @@ tar xzf flappy-${VERSION}-x86_64-unknown-linux-musl.tar.gz
 
 ### ブラウザ版
 
-インストール不要。<https://astail.github.io/flappy-cli/> をブラウザで開く。
+インストール不要。<https://astail.github.io/flappy-cli/> をブラウザで開く。URL に `?auto=1` を付ける（<https://astail.github.io/flappy-cli/?auto=1>）と、autopilot が自動でプレイする様子を観賞できる（ターミナル版の `--auto` と同じ）。
 
 ## 動かし方（ソースからビルド）
 

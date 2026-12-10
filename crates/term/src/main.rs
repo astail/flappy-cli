@@ -146,6 +146,8 @@ const USAGE: &str = "flappy - ターミナルで遊ぶ Flappy Bird 風ドット�
 
 USAGE:
     flappy                                   TUI でプレイ
+    flappy --auto                            autopilot が自動でプレイする様子を TUI で観賞
+                                             （ユーザーの flap/restart 入力は無視、q/Esc で終了）
     flappy --cmd \"<command>\"                 コマンド出力の各行を縦の「文字壁」にして
                                              コースにする（例: flappy --cmd \"ls -la\"）
     flappy --headless [--seed S] [--frames N]
@@ -219,6 +221,10 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
+    // --auto モード: autopilot にライブ TUI を操作させる観賞モード（#160）。
+    // プレイ方針は core の autopilot_should_flap が単一ソース（headless / web ?auto=1 と共有）。
+    let auto = args.iter().any(|a| a == "--auto");
+
     // --cmd モード: コマンドを実行して文字壁コースを作る（alternate screen 入場“前”に行い、
     // エラーは通常のターミナルへ出す）。未指定なら None（通常の rng コース）。
     let course_lines: Option<Vec<String>> = parse_cmd(&args).map(|cmd| course_lines_or_exit(&cmd));
@@ -257,6 +263,10 @@ fn main() -> io::Result<()> {
             let ev = event::read()?;
             if let Some(input) = input::classify(&ev) {
                 match input::route(input, game.phase()) {
+                    // auto モードではユーザーの flap/restart を無視し、終了のみ受け付ける
+                    // （autopilot が操作する観賞モード。web の ?auto=1 が入力リスナを張らないのと parity）。
+                    input::Action::Flap if auto => {}
+                    input::Action::Restart if auto => {}
                     input::Action::Flap => game.flap(),
                     input::Action::Restart => game.restart(),
                     input::Action::Quit => break 'game,
@@ -285,6 +295,14 @@ fn main() -> io::Result<()> {
                 let ticks = acc.advance((now - last).as_secs_f32());
                 last = now;
                 for _ in 0..ticks {
+                    if auto {
+                        // 観賞モード: autopilot が操作。死んだら restart で再開し延々と見られるようにする。
+                        if game.phase() == flappy_core::Phase::GameOver {
+                            game.restart();
+                        } else if flappy_core::autopilot_should_flap(&game) {
+                            game.flap();
+                        }
+                    }
                     game.tick();
                 }
                 draw_scene(&mut out, &game, course_lines.as_deref(), ox, oy)?;

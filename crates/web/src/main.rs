@@ -14,8 +14,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flappy_core::{
-    layout, pipe_blocks_row, primary_action, Accumulator, Config, Game, Phase, PrimaryAction,
-    GAMEOVER_RETRY_HINT, GAMEOVER_TITLE, READY_HINT, READY_TITLE, VERSION,
+    autopilot_should_flap, layout, pipe_blocks_row, primary_action, Accumulator, Config, Game,
+    Phase, PrimaryAction, GAMEOVER_RETRY_HINT, GAMEOVER_TITLE, READY_HINT, READY_TITLE, VERSION,
 };
 use gloo_events::{EventListener, EventListenerOptions};
 use wasm_bindgen::prelude::*;
@@ -213,45 +213,57 @@ fn main() {
         .dyn_into::<CanvasRenderingContext2d>()
         .expect("not a 2d context");
 
+    // auto モード（#160）: `?auto=1` で autopilot が自動プレイする観賞モード。
+    // プレイ方針は core の autopilot_should_flap が単一ソース（term --auto / --headless と共有）。
+    let auto = window()
+        .location()
+        .search()
+        .map(|s| s.contains("auto=1"))
+        .unwrap_or(false);
+
     // 入力リスナ（#17）。Space/click/tap を主操作へルーティング。
+    // auto 時は登録しない（autopilot が操作する観賞モード。term --auto が flap/restart 入力を
+    // 無視するのと parity）。
     // - keydown: Space のみ。リピート（押しっぱなし）は flap せず、ページスクロール
     //   抑止のため prevent_default のみ行う。prevent_default を効かせるには passive
     //   でないリスナが必要なので enable_prevent_default で登録する（DESIGN §5）。
     // - click / touchstart: どこでも主操作。touchstart は prevent_default で
     //   合成クリックの二重発火とスクロール/ズームを抑止する。
-    let prevent = EventListenerOptions::enable_prevent_default();
-    {
-        let game = game.clone();
-        EventListener::new_with_options(&window(), "keydown", prevent, move |event| {
-            let ev = event.dyn_ref::<KeyboardEvent>().unwrap();
-            if ev.key() == " " {
-                ev.prevent_default();
-                if !ev.repeat() {
-                    apply_primary(&mut game.borrow_mut());
+    if !auto {
+        let prevent = EventListenerOptions::enable_prevent_default();
+        {
+            let game = game.clone();
+            EventListener::new_with_options(&window(), "keydown", prevent, move |event| {
+                let ev = event.dyn_ref::<KeyboardEvent>().unwrap();
+                if ev.key() == " " {
+                    ev.prevent_default();
+                    if !ev.repeat() {
+                        apply_primary(&mut game.borrow_mut());
+                    }
+                } else if ev.key() == "r" || ev.key() == "R" {
+                    // term の Input::Restart と同じく phase 非依存で restart。
+                    if !ev.repeat() {
+                        game.borrow_mut().restart();
+                    }
                 }
-            } else if ev.key() == "r" || ev.key() == "R" {
-                // term の Input::Restart と同じく phase 非依存で restart。
-                if !ev.repeat() {
-                    game.borrow_mut().restart();
-                }
-            }
-        })
-        .forget();
-    }
-    {
-        let game = game.clone();
-        EventListener::new(&window(), "click", move |_event| {
-            apply_primary(&mut game.borrow_mut());
-        })
-        .forget();
-    }
-    {
-        let game = game.clone();
-        EventListener::new_with_options(&window(), "touchstart", prevent, move |event| {
-            event.prevent_default();
-            apply_primary(&mut game.borrow_mut());
-        })
-        .forget();
+            })
+            .forget();
+        }
+        {
+            let game = game.clone();
+            EventListener::new(&window(), "click", move |_event| {
+                apply_primary(&mut game.borrow_mut());
+            })
+            .forget();
+        }
+        {
+            let game = game.clone();
+            EventListener::new_with_options(&window(), "touchstart", prevent, move |event| {
+                event.prevent_default();
+                apply_primary(&mut game.borrow_mut());
+            })
+            .forget();
+        }
     }
 
     // 蓄積ループの状態。RAF 描画と visibilitychange ハンドラで共有する。
@@ -289,6 +301,15 @@ fn main() {
         {
             let mut game = game.borrow_mut();
             for _ in 0..ticks {
+                if auto {
+                    // 観賞モード: autopilot が操作。死んだら restart で再開し延々と見られるようにする
+                    // （term --auto と同じ形。プレイ方針は core の autopilot_should_flap が単一ソース）。
+                    if game.phase() == Phase::GameOver {
+                        game.restart();
+                    } else if autopilot_should_flap(&game) {
+                        game.flap();
+                    }
+                }
                 game.tick();
             }
         }

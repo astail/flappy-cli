@@ -143,6 +143,45 @@ pub fn primary_action(phase: Phase) -> PrimaryAction {
     }
 }
 
+/// autopilot（観賞用/headless）がこのフレームで flap すべきか決める純粋関数
+/// （#160: プレイ方針の単一ソース）。term の `--auto` / `--headless` と web の `?auto=1` が
+/// 共有し、3 経路でのロジック drift を防ぐ。
+///
+/// 規則:
+/// - **Ready**: 必ず `true`。`flap()` が Ready→Playing 遷移の唯一の入口なので、最初の隙間が
+///   鳥の開始行（中央）以下だと一度も flap されず静止してしまう不具合を防ぐ。
+/// - **GameOver**: `false`（操作しない。リスタートは呼び出し側の責務）。
+/// - **Playing**: 狙う棒の隙間中心より鳥が下なら `true`。狙う棒は「前方（`x >= bird_col`）の
+///   未 passed 最寄り、無ければ未 passed 最寄り」（`x` は f32 なので `partial_cmp`）。
+///   判定は丸めた `bird_cell().1` でなく実 `bird_y`（同モジュールなので private を直接参照）を
+///   使い、端寄りの隙間や隙間遷移でのオーバーシュート死を減らす。
+pub fn autopilot_should_flap(game: &Game) -> bool {
+    match game.phase {
+        Phase::Ready => true,
+        Phase::GameOver => false,
+        Phase::Playing => {
+            let bird_col = game.cfg.bird_col;
+            let pipe_gap = game.cfg.pipe_gap;
+            let gap_center = game
+                .pipes
+                .iter()
+                .filter(|p| !p.passed && p.x >= bird_col)
+                .min_by(|a, b| a.x.partial_cmp(&b.x).unwrap())
+                .or_else(|| {
+                    game.pipes
+                        .iter()
+                        .filter(|p| !p.passed)
+                        .min_by(|a, b| a.x.partial_cmp(&b.x).unwrap())
+                })
+                .map(|p| p.gap_top as f32 + pipe_gap as f32 / 2.0);
+            match gap_center {
+                Some(center) => game.bird_y > center,
+                None => false,
+            }
+        }
+    }
+}
+
 pub struct Pipe {
     pub x: f32,
     pub gap_top: u16,
@@ -799,6 +838,52 @@ mod tests {
         let b = Game::new(Config::default(), 55);
         assert_eq!(a.pipes()[0].gap_top, b.pipes()[0].gap_top);
         assert_eq!(a.pipes()[0].course_idx, 0);
+    }
+
+    /// autopilot を自前ループで 1 フレーム進める（should_flap→flap→tick）。
+    /// headless / term `--auto` / web `?auto=1` のループと同じ形（core に loop API は足さない）。
+    fn autopilot_run(seed: u64, frames: u32) -> Game {
+        let mut g = Game::new(Config::default(), seed);
+        for _ in 0..frames {
+            if autopilot_should_flap(&g) {
+                g.flap();
+            }
+            g.tick();
+        }
+        g
+    }
+
+    #[test]
+    fn autopilot_no_early_death() {
+        // 共有コントローラは Ready で必ず flap して開始し（静止バグの修正）、端/遷移で
+        // 序盤死しない。seed 0..64 を各 6000 フレーム回し、全 seed で生存＆スコアが伸びる。
+        for seed in 0..64u64 {
+            let g = autopilot_run(seed, 6000);
+            assert_ne!(
+                g.phase(),
+                Phase::GameOver,
+                "seed {seed}: autopilot died (score={})",
+                g.score()
+            );
+            assert!(
+                g.score() >= 40,
+                "seed {seed}: expected score >= 40, got {}",
+                g.score()
+            );
+        }
+    }
+
+    #[test]
+    fn autopilot_reaches_1000() {
+        // 代表 seed で 1000 到達（事実上無限ホバリングできることの回帰検出）。
+        for seed in [0u64, 1, 7, 42] {
+            let g = autopilot_run(seed, 120_000);
+            assert!(
+                g.score() >= 1000,
+                "seed {seed}: expected score >= 1000, got {}",
+                g.score()
+            );
+        }
     }
 
     #[test]

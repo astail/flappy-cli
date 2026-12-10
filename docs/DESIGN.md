@@ -261,17 +261,26 @@ pub struct Game {
 - 各フレーム: 経過実時間を蓄積し固定 `DT` 刻みで `tick()` を呼ぶ → グリッド（`Vec<char>` か `String`）を組み立て、カーソルを左上に戻して一括描画。
   - 棒は Braille サブセル描画（1 セル = 横2×縦4 ドット、緑）。鳥は `●` の 1 文字（bird_cell() の round 行・死亡時のみ `✕`・赤）。加えて地面ライン、上部にスコア/ベスト、Ready/GameOver のメッセージ。
 - グリッドはターミナル幅未満ならセンタリング（レターボックス）。64×24 未満ならプレイを止めてリサイズを促す（§2）。`Event::Resize` は次フレームで再センタリングのみ。
-- **headless モード** `flappy --headless --seed S --frames N`: TTY 不要・端末ガード非経由で、**決定論的な autopilot**（下記の一意規則で隙間を追従）＋**固定 DT** で N フレーム自動実行し最終スコアを stdout 出力。CI は **(a) 同一 seed の 2 回走でスコア一致**（決定論の回帰検出）と **(b) スコアが既知のゴールデン値（非ゼロ）** を assert する（ゴールデン値は実装後に実測して埋める）。autopilot 規則は実装非依存に一意化する:
-
-  ```
-  // 前方(x≥bird_col)の未passed の最寄り、無ければ未passed の最寄りを狙う（x は f32 なので partial_cmp）
-  target = pipes.filter(|p| !p.passed && p.x >= bird_col).min_by(|a,b| a.x.partial_cmp(&b.x).unwrap())
-           .or(pipes.filter(|p| !p.passed).min_by(|a,b| a.x.partial_cmp(&b.x).unwrap()))
-  if let Some(p) = target {
-      // bird_cell().1 = bird_y.round()（衝突と同じ丸め。bird_y は内部なので公開ゲッター経由）
-      if (bird_cell().1 as f32) > p.gap_top as f32 + pipe_gap as f32 / 2.0 { flap() }
-  }
-  ```
+- **autopilot（プレイ方針）の単一ソース**: 「このフレームで flap すべきか」は core の
+  `autopilot_should_flap(&Game) -> bool` が一意に決め、**headless（`--headless`）・観賞（term `--auto`
+  / web `?auto=1`）の 3 経路がこれを共有**する（実装 drift を防ぐ）。各経路の毎フレームは
+  `if autopilot_should_flap(&g) { g.flap(); }` → `g.tick()` の同一形（観賞モードは加えて
+  GameOver で `restart()`）。規則:
+  - **Ready**: 必ず `flap()`（Ready→Playing 遷移の唯一の入口なので、最初の隙間が開始行以下だと
+    一度も flap されず静止する不具合を防ぐ）。
+  - **GameOver**: 操作しない。
+  - **Playing**: 前方（`x ≥ bird_col`）の未 passed 最寄り、無ければ未 passed 最寄りの棒を狙い
+    （`x` は f32 なので `partial_cmp`）、隙間中心 `gap_top + pipe_gap/2` より**実 `bird_y`**（丸めた
+    `bird_cell().1` でなく、同モジュールの private を直接参照）が下なら `flap()`。丸めない実 y で
+    端寄り/遷移のオーバーシュート死を減らす。
+  - 堅牢性は core の sweep テスト（`autopilot_no_early_death`: seed 0..64 で序盤死なし、
+    `autopilot_reaches_1000`: 代表 seed で 1000 到達）で担保する。
+- **headless モード** `flappy --headless --seed S --frames N`: TTY 不要・端末ガード非経由で、上記
+  autopilot ＋**固定 DT** で N フレーム自動実行し最終スコアを stdout 出力。CI は **(a) 同一 seed の
+  2 回走でスコア一致**（決定論の回帰検出）と **(b) スコアが既知のゴールデン値（非ゼロ）** を assert。
+- **観賞モード** `flappy --auto`: autopilot にライブ TUI を操作させ、1000 まで登る様子を目視する。
+  ユーザーの flap/restart 入力は無視し `q`/`Esc` の終了のみ受け付ける（web の `?auto=1` と parity）。
+  `--cmd` とも併用可（コントローラは棒位置を見るだけ）。
 - bin 名は `flappy`（`cargo run -p flappy-term` / インストール後 `flappy`）。
 - **`--help` / `--version`**: `flappy --help`（`-h`）は usage を stdout に表示して即終了、`flappy --version`（`-V`）は `flappy {flappy_core::VERSION}` を表示して即終了。いずれも alternate screen に入らない（CLI の慣習）。`--headless` の `--seed`/`--frames` は値の欠落・不正を silent fallback せず非ゼロ終了（exit 2）。
 - **`--cmd "<command>"` モード（文字壁コース・term 限定）** `flappy --cmd "ls -la"`: 指定コマンドを `sh -c` で実行し、stdout の各行（空行は除外）を 1 本の棒に対応させる。隙間の縦位置 `gap_top` は各行内容の FNV-1a ハッシュから `[1, rows-1-pipe_gap]` に写像（同じ出力 → 同じコース・行ごとにバラつく。`ls -la` は行幅が均一で「行長」だと平坦になるためハッシュを採用。**写像を行長に変えたい場合は `course::gap_top_for` 1 つの差し替えで済む**）。棒は緑の Braille でなく**その行の文字を縦に敷き詰めた「文字壁」**で描き（行が棒より短ければ繰り返す）、隙間（穴）を抜ける。行を使い切ったら先頭からループ（エンドレス維持）。コマンド実行は alternate screen 入場“前”に行い、実行失敗・使える行が 0 なら exit 2。`--headless` とは併用しない。
@@ -284,6 +293,10 @@ pub struct Game {
 
 - 通常の **binary（`fn main()`）を wasm32 にビルド**（cdylib ではない）。依存: `wasm-bindgen`, `web-sys`（Window/Document/HtmlCanvasElement/CanvasRenderingContext2d/KeyboardEvent 等）, `flappy-core`。イベントリスナの定型ボイラープレート削減に `gloo-events` を使用（RAF は `web-sys` の `request_animation_frame` を直接利用する正準クロージャパターン。gloo-render は使わない＝依存最小）。
 - `fn main()` をエントリに（trunk の no-modules 構成では `#[wasm_bindgen(start)]` 不要）: canvas 取得 → 入力リスナ登録（**Space/click/tap**。GameOver なら `restart()`、それ以外は `flap()`＝term と同一ルーティング。`keydown` のリピート `event.repeat` は無視。term はリピートを区別できないため挙動が異なる——§1 の許容差を参照）→ requestAnimationFrame ループ開始。Space の `preventDefault` は **passive でないリスナ**（gloo の `EventListenerOptions::enable_prevent_default()`）でないと無視されるので注意。
+- **観賞モード** `?auto=1`（`window().location().search()` で判定）: autopilot が自動プレイする様子を
+  表示する。auto 時は入力リスナを登録せず、RAF の tick 部で core の `autopilot_should_flap` に従い
+  `flap()`（GameOver では `restart()`）→ `tick()` する（term `--auto` と同一の形・プレイ方針は §4 の
+  core 単一ソースを共有）。HTML 変更は不要。
 - RAF ループ: 前フレームからの実時間を蓄積し**固定 `DT` 刻みで `tick()`**（§1。1フレーム上限 0.10s）。RAF ハンドルは **drop で停止**するので構造体に保持するか `forget()` する（gloo-events のリスナ保持と同じ作法）。**`visibilitychange` で非表示中はループを止め、復帰時に `acc=0` にリセット（必須）**——長時間バックグラウンド後の復帰一発死を防ぐ（0.10s クランプは描画ヒッチ用の二次的な安全網）。描画は core の状態を canvas に矩形で。1セル=固定 px（例 16px）、canvas = `64*16 × 24*16`、CSS で中央寄せ。**高 DPI** は `image-rendering: pixelated` ＋整数座標描画で滲み回避（`devicePixelRatio` スケールは任意）。色は term と揃える（恐竜風の淡背景＋濃色要素、棒は緑）。
 - 描画ロジックは term と同じ「core グリッドをなぞって塗る」構造（言語も手順も共通）。
 
