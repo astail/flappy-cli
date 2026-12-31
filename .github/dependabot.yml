@@ -17,3 +17,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # 個別の PR だと自動マージ同士が同じワークフローの変更でぶつかって失敗するため、1 つにまとめる。
+    groups:
+      github-actions:
+        patterns:
+          - "*"
